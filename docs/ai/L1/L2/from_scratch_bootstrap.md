@@ -28,8 +28,8 @@ Implement these pieces in order:
 1. Create a Next.js App Router project with React, TypeScript, Tailwind, and the Agora dependencies from `package.json`.
 2. Add `env.local.example` with only `NEXT_PUBLIC_AGORA_APP_ID` and `NEXT_AGORA_APP_CERTIFICATE`; keep optional BYOK examples in the README and source comments.
 3. Implement `GET /api/generate-agora-token` with `RtcTokenBuilder.buildTokenWithRtm`; return `{ token, uid, channel }` and replace invalid or zero UIDs.
-4. Implement `POST /api/invite-agent` with the standard `AgoraClient`, `Agent`, `OpenAIGPTLive`, RTM enabled, metrics enabled, and `{ requester_id, channel_name }` input. Keep the agent MLLM-only and retain the started `AgentSession` by agent ID.
-5. Implement `POST /api/stop-conversation` by taking the retained process-local session and calling `session.stop()`, with idempotent not-found handling.
+4. Implement `POST /api/invite-agent` with `AgoraClient`, `Agent`, and `OpenAIGPTLive` (built in `lib/rtc-agent.ts`) and `{ requester_id, channel_name }` input. Keep the agent MLLM-only, delegate to the Responses model, and start an ephemeral v3 session with `agent.createSession(...).start()`.
+5. Implement `POST /api/stop-conversation` by calling `client.sessions.stop({ agentSessionId })` with the session ID, treating 404/409 as already stopped.
 6. Implement optional `POST /api/chat/completions` only when exposing a custom LLM SSE proxy.
 7. Implement `LandingPage` to fetch token, start the agent, log into RTM, subscribe to the channel, mount the conversation, renew tokens, and log out RTM on end.
 8. Implement `ConversationComponent` with StrictMode-safe `isReady`, `useJoin`, `useLocalMicrophoneTrack`, `usePublish`, `AgoraVoiceAI.init`, event subscriptions, token renewal, and hook-owned teardown.

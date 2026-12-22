@@ -5,9 +5,9 @@
 ## High-Level Shape
 
 - Next.js App Router frontend and API routes in one deployable app.
-- Browser joins Agora RTC channel and uses RTM for transcript/state/metrics/errors.
+- Browser joins Agora RTC channel and uses RTM for transcript/state. v3 sessions do not send agent metrics or error events over RTM.
 - Server-side routes mint token and call Agora Agent Server SDK.
-- Agent executes OpenAI GPT Live as one end-to-end MLLM stage; the standard client detects it as preview and routes start through Agora's preview gateway.
+- Agent executes OpenAI GPT Live as one end-to-end MLLM stage that delegates reasoning and MCP tool calls to a Responses model, started as an ephemeral v3 session on `https://agents.api.agora.io`.
 
 ## Component Graph
 
@@ -21,12 +21,12 @@ Browser UI (LandingPage + ConversationComponent)
 
 Next.js API routes
   -> agora-token (RtcTokenBuilder.buildTokenWithRtm)
-  -> agora-agents (start retained managed session)
-  -> process-local agent_id -> AgentSession registry (stop)
+  -> agora-agents (start ephemeral v3 session)
+  -> agora-agents (stateless stop by session ID)
 
 Agora Cloud
-  -> Agent session (OpenAI GPT Live MLLM only)
-  -> RTM payloads (transcript, state, metrics, error)
+  -> Agent session (OpenAI GPT Live MLLM + delegated Responses model + MCP tools)
+  -> RTM payloads (transcript, state)
 ```
 
 ## Start Sequence
@@ -40,7 +40,7 @@ Agora Cloud
 ## End Sequence
 
 1. UI calls `/api/stop-conversation` with `agent_id` if present.
-2. The route removes the retained `AgentSession` and calls `session.stop()`; an absent ID is an idempotent success.
+2. The route calls `client.sessions.stop({ agentSessionId })` with that ID; a 404 or 409 (already stopped) is idempotent success.
 3. UI logs out RTM client.
 4. RTC hook ownership handles leave/unpublish cleanup.
 5. Component state resets to pre-call shell.
@@ -68,7 +68,7 @@ Agora Cloud
 
 - Browser never sees the app certificate; only receives signed short-lived tokens.
 - Agent lifecycle control (`start`, `stop`) is server-routed and process-local; multi-instance deployments need shared session ownership or request affinity.
-- Transcript/state/metrics are data-plane RTM events from agent to browser.
+- Transcript/state are data-plane RTM events from agent to browser.
 - UI control-plane actions (start/end, renew) originate in `LandingPage`.
 
 ## Internal Interfaces Between Components

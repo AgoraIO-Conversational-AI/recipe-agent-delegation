@@ -30,7 +30,7 @@
 ## API and Error Handling Style
 
 - Route handlers validate required body/env early and return clear status codes.
-- Stop route is idempotent for already-stopping/not-found agent states.
+- Stop route is idempotent for already-stopped sessions (404 `TaskNotFound`, 409 `TaskNotRunning`/`TaskConflict`).
 - Frontend logs detailed technical errors and shows concise user-facing messages.
 
 ## Styling and UI Kit Rules

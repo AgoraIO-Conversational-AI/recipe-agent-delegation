@@ -45,7 +45,7 @@ Breaking this guard causes duplicate client/track/toolkit initialization pattern
 ## Teardown Sequence
 
 1. If `agentId` exists, call `POST /api/stop-conversation`.
-2. Stop route takes the retained `AgentSession`, calls `session.stop()`, and treats an absent session as idempotent success.
+2. Stop route calls `client.sessions.stop({ agentSessionId })` with that ID; a 404 or 409 (already stopped) is idempotent success.
 3. Frontend logs out RTM client and clears RTM state.
 4. `showConversation` reset unmounts conversation view.
 5. `agora-rtc-react` hook ownership handles leave/unpublish/track cleanup after unmount.
@@ -64,4 +64,4 @@ Breaking this guard causes duplicate client/track/toolkit initialization pattern
 - `app/api/generate-agora-token/route.ts`: RTM-capable token minting.
 - `app/api/invite-agent/route.ts`: agent pipeline config.
 - `app/api/stop-conversation/route.ts`: idempotent stop semantics.
-- `lib/agent-sessions.ts`: process-local session ownership shared by both routes.
+- `lib/rtc-agent.ts`: Agora client and GPT Live agent builder used by both routes.

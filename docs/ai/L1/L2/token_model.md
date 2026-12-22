@@ -33,7 +33,7 @@ Notes:
 - `uid` is stringified in the response but the browser parses it numerically before calling `useJoin`.
 - `uid=0`, negative UIDs, and missing UIDs all generate a non-zero UID. Agora RTC accepts `0` as auto-assign, but RTM login needs the token subject to match a concrete non-zero user ID.
 - `channel` is generated server-side when the caller omits it. The browser uses whatever the route returns.
-- `EXPIRATION_TIME_IN_SECONDS` is 1 hour — keep it aligned with the `expiresIn: ExpiresIn.hours(1)` value in `invite-agent/route.ts`.
+- `EXPIRATION_TIME_IN_SECONDS` is 1 hour — keep it aligned with the `maxDuration: 3600` value in `invite-agent/route.ts`.
 
 ## Initial Distribution
 

@@ -30,10 +30,10 @@ Body (`ClientStartRequest`):
 Success (`AgentResponse`):
 
 ```json
-{ "agent_id": "...", "create_ts": 1710000000, "state": "RUNNING" }
+{ "agent_id": "...", "create_ts": 1710000000, "state": "starting" }
 ```
 
-Validation failures return `400`; server failures return `500`.
+`agent_id` is the v3 session ID; `state` is the session status from `session.start()`. Validation failures (missing fields, `channel_name` over 64 bytes, `requester_id` over 2147483647, `V3ValidationError`) return `400`; server failures return `500`.
 
 ### `POST /api/stop-conversation`
 
@@ -51,7 +51,7 @@ Optional SSE proxy path (not default runtime path). Requires `NEXT_LLM_API_KEY` 
 
 ## Event/Data Interfaces
 
-- RTM transcript/state/metrics/errors consumed through `AgoraVoiceAI` event emitter.
+- RTM transcript/state consumed through `AgoraVoiceAI` event emitter. v3 sessions send no agent metrics or error events.
 - Raw RTM `message` event parsed as fallback for `message.error` and `message.sal_status` payloads.
 - `AGENT_METRICS` payloads displayed by `QuickstartPipelineMetrics`.
 
@@ -106,4 +106,4 @@ From `types/conversation.ts` (high-use):
 
 The application sets `params.model: gpt-live-1`, `params.voice: cedar`, and `params.prompt` from `AGENT_INSTRUCTIONS`. Without an override, the prompt and greeting use the built-in Ada developer advocate persona. The SDK supplies `/v1/live/sessions` and omits `params.alpha_selector` unless explicitly configured. Browser API contracts are unchanged.
 
-Optional server-only `AGENT_PRIOR_MESSAGES` supplies a JSON array of user/assistant text turns to `mllm.messages` (default `[]`). Keep `AGENT_INSTRUCTIONS` for the system prompt. See the README’s “Seed prior conversation” example. Invalid history returns 500 before agent startup.
+Optional server-only `AGENT_PRIOR_MESSAGES` supplies a JSON array of user/assistant text turns to `agent.messages` (default `[]`). Keep `AGENT_INSTRUCTIONS` for the system prompt. See the README’s “Seed prior conversation” example. Invalid history returns 500 before agent startup.

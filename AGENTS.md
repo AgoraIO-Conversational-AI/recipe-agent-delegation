@@ -26,12 +26,12 @@ The sections below (Start Here, Patterns, Anti-Patterns, etc.) remain the canoni
 
 - App shell: Next.js 16 App Router, React 19, and TypeScript
 - Client RTC: `agora-rtc-react` hooks over `agora-rtc-sdk-ng`
-- Messaging: `agora-rtm` for transcripts, agent state, metrics, and error events
+- Messaging: `agora-rtm` for transcripts and agent state (v3 sessions send no agent metrics or error events)
 - Toolkit core: `agora-agent-client-toolkit` for `AgoraVoiceAI`, transcript helpers, and turn status
 - UI components: `agora-agent-uikit` for visualizer, transcript, and mic controls
-- Server SDK: `agora-agents` for managed agent session startup
+- Server SDK: `agora-agents` 3.0.0 for ephemeral v3 sessions on `https://agents.api.agora.io`
 - API routes: token generation, agent invite, chat, and stop routes live in `app/api`
-- Default agent config: OpenAI GPT Live v3 MLLM (`gpt-live-1`, voice `cedar`); `.env.local` requires Agora credentials and `NEXT_OPENAI_API_KEY`
+- Default agent config: OpenAI GPT Live MLLM (`gpt-live-1`, voice `cedar`) delegating reasoning and MCP tools to a Responses model (`gpt-6-astra`); `.env.local` requires Agora credentials and `NEXT_OPENAI_API_KEY`, and `NEXT_MCP_ENDPOINT` enables the trip-planner tools
 
 ## Supported Modes
 
@@ -57,16 +57,19 @@ The sections below (Start Here, Patterns, Anti-Patterns, etc.) remain the canoni
 ## Key Files
 
 - `app/api/generate-agora-token/route.ts`: issues RTC + RTM tokens for the browser user.
-- `app/api/invite-agent/route.ts`: starts the managed agent session; edit here for system prompt, VAD, model, or voice changes.
-- `app/api/stop-conversation/route.ts`: stops the agent session.
+- `app/api/invite-agent/route.ts`: validates input and starts the ephemeral v3 session.
+- `app/api/stop-conversation/route.ts`: stops the session by ID (stateless, idempotent on 404/409).
 - `app/api/chat/completions/route.ts`: wires the optional OpenAI-compatible SSE proxy route (not used by the default GPT Live path).
 - `lib/chat-completions.ts`: implements the injectable custom-LLM handler used by the route and contract tests.
 - `components/LandingPage.tsx`: session bootstrap, RTM setup, provider wiring, and conversation lifecycle.
 - `components/ConversationComponent.tsx`: RTC join, mic publication, `AgoraVoiceAI` init, transcript state, and renewals.
 - `components/QuickstartConversationLayout.tsx`: in-call header, transcript rail, and controls dock.
-- `components/QuickstartPipelineMetrics.tsx`: per-stage latency chips from `AGENT_METRICS`.
+- `components/QuickstartPipelineMetrics.tsx`: per-stage latency chips from `AGENT_METRICS` (empty on v3 sessions).
 - `components/QuickstartTranscriptPanel.tsx`: live transcript rail.
-- `lib/agora.ts`: shared agent UID defaults.
+- `lib/agora.ts`: shared agent UID defaults and RTC limits.
+- `lib/rtc-agent.ts`: Agora client and GPT Live delegation agent builder; edit here for prompts, model, voice, delegation, or MCP changes.
+- `lib/trip.ts`: front-model greeting/prompt and backend (delegate) instructions.
+- `mcp-server/server.py`: trip-planner MCP server (`get_forecast`, `save_trip`).
 - `lib/conversation.ts`: transcript normalization and visualizer state mapping.
 - `env.local.example`: local environment template.
 - `scripts/verify-api-contracts.ts`: route contract verification.
@@ -172,7 +175,9 @@ pnpm run build
 - Do not call `localMicrophoneTrack.close()` manually; it breaks hook ownership.
 - Do not remove the `isReady` guard.
 - Do not set `reactStrictMode: false` as a workaround.
-- Do not use the deprecated `turnDetection.type: 'agora_vad'` flat API; use `turnDetection.config.start_of_speech` and `turnDetection.config.end_of_speech`.
+- Do not add `turnDetection` to the GPT Live agent; the model owns turn detection on v3.
+- Do not reintroduce v2 fields (`area`, `advancedFeatures`, `parameters`, `data_channel`, `enable_metrics`, `enable_error_message`, `expiresIn`, `withTools`).
+- Do not rename the MCP server to a hyphenated name such as `trip-planner`; `agora-agents@3.0.0` accepts only letters and digits and rejects it with `UnsupportedFieldError`.
 - Do not replace `RtcTokenBuilder.buildTokenWithRtm` with an RTC-only token builder.
 - Do not hide SDK requirements only in `CLAUDE.md`; all agent-facing guidance belongs in `AGENTS.md`.
 
@@ -221,4 +226,4 @@ Before finishing a change:
 
 The generator and tester live in the [AgoraIO-Community/ai-devkit](https://github.com/AgoraIO-Community/ai-devkit) skill set. See the [progressive disclosure standard](https://github.com/AgoraIO-Community/ai-devkit/blob/main/docs/progressive-disclosure-standard.md) for the full specification.
 
-Optional server-only `AGENT_PRIOR_MESSAGES` supplies a JSON array of user/assistant text turns to `mllm.messages` (default `[]`). Keep `AGENT_INSTRUCTIONS` for the system prompt. See the README’s “Seed prior conversation” example. Invalid history returns 500 before agent startup.
+Optional server-only `AGENT_PRIOR_MESSAGES` supplies a JSON array of user/assistant text turns to `agent.messages` (default `[]`). Keep `AGENT_INSTRUCTIONS` for the system prompt. See the README’s “Seed prior conversation” example. Invalid history returns 500 before agent startup.
