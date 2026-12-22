@@ -5,8 +5,8 @@ separate **Responses model** (`gpt-6-astra`) over the Agora Conversational AI En
 delegate drives a slow tool over **MCP**, so the voice loop keeps talking and listening while
 the reasoning happens off the critical path.
 
-Built on the official [`agora-agents`](https://www.npmjs.com/package/agora-agents) SDK and
-Next.js, adapted from the
+Built on the official [`agora-agents`](https://www.npmjs.com/package/agora-agents) 3.0.0 SDK
+(v3 ephemeral sessions on `https://agents.api.agora.io`) and Next.js, adapted from the
 [OpenAI GPT Live + Next.js sample](https://github.com/AgoraIO-Community/OpenAI-Agora-Voice-Agents-NextJS).
 
 ## The idea
@@ -22,7 +22,7 @@ think. Splitting the work fixes that:
   `delegation: 'responses'` + `responsesModel`.
 - **Tools over MCP**: a small trip-planner MCP server exposes `get_forecast` (real Open-Meteo
   lookups, a few seconds) and `save_trip` (writes the chosen trip to disk). Attached with
-  `mcpServers` + `.withTools(true)`.
+  `mcpServers` + `toolEnabled: true`.
 
 ## The scenario
 
@@ -67,30 +67,58 @@ delegation without tools.
 
 ## How the delegation is wired
 
-In `app/api/invite-agent/route.ts`:
+In `lib/rtc-agent.ts`:
 
 ```ts
+// The v3 SDK uses the global host, https://agents.api.agora.io, by default.
+const client = new AgoraClient({ appId, appCertificate });
+
 const agent = new Agent({
   client,
-  advancedFeatures: { enable_rtm: true, enable_tools: Boolean(MCP_ENDPOINT) },
-  parameters: { audio_scenario: 'chorus', data_channel: 'rtm', enable_error_message: true, enable_metrics: true },
+  greeting: GREETING,                   // agent.greeting.text
+  instructions: FRONT_INSTRUCTIONS,     // agent.instructions
+  messages: priorMessages,              // agent.messages
 }).withMllm(
   new OpenAIGPTLive({
     apiKey: OPENAI_API_KEY,
     model: 'gpt-live-1',
-    prompt: FRONT_INSTRUCTIONS,
-    greeting: GREETING,
+    voice: 'cedar',
     delegation: 'responses',           // delegate reasoning + tools
     responsesModel: 'gpt-6-astra',      // the delegate model
     outputBufferMs: -1,                 // lowest first-audio latency
+    toolEnabled: Boolean(MCP_ENDPOINT), // expose MCP tools to the delegate
     ...(MCP_ENDPOINT && {
-      mcpServers: [{ name: 'trip-planner', endpoint: MCP_ENDPOINT, transport: 'streamable_http', timeout_ms: 30000 }],
+      // agora-agents 3.0.0 accepts only letters and digits in an MCP server name.
+      mcpServers: [{ name: 'tripPlanner', endpoint: MCP_ENDPOINT, transport: 'streamable_http', timeout_ms: 30000 }],
     }),
     params: { responses_params: { instructions: BACKEND_INSTRUCTIONS } },
   }),
 );
-const readyAgent = MCP_ENDPOINT ? agent.withTools(true) : agent;   // expose MCP tools to the delegate
 ```
+
+`app/api/invite-agent/route.ts` runs that agent as an ephemeral v3 session, which is not saved
+to the project:
+
+```ts
+const session = agent.createSession({
+  channel: channel_name,
+  agentUid: String(DEFAULT_AGENT_UID),
+  remoteUids: [requester_id],
+  idleTimeout: 30,
+  maxDuration: 3600,
+  audioScenario: 'chorus',
+});
+const sessionId = await session.start();   // returned to the browser as agent_id
+```
+
+`app/api/stop-conversation/route.ts` stops it by ID with
+`client.sessions.stop({ agentSessionId })`, so any server instance can stop any session. A 404
+or 409 (already stopped) is treated as success.
+
+On the wire, the delegation settings land in `agent.pipeline.mllm.params` (`delegation`,
+`responses_model`, `output_buffer_ms`, `tool_enabled`, `responses_params`) and the MCP server in
+`agent.pipeline.mllm.mcp_servers`. GPT Live owns turn detection, so the agent sets no
+`turnDetection`.
 
 The front and backend models are prompted separately: the front prompt is the conversational
 persona and when to hand off; the backend prompt (sent via `responses_params.instructions`) is
@@ -109,8 +137,9 @@ the trip-planning logic.
 
 ## Notes and limitations
 
-- **GPT Live is a preview provider**, routed to Agora's preview gateway by the SDK. Your App ID
-  must have the `live-models` preview feature.
+- **GPT Live is a preview provider.** Your App ID must have the `live-models` preview feature.
+- **RTM carries transcripts and agent state.** v3 sessions do not send agent metrics or error
+  events over RTM, so the latency chips stay empty.
 - **No avatar with GPT Live.** The `agora-agents` SDK does not allow an avatar with an MLLM
   (`withMllm()` + `withAvatar()` throws); avatars require the cascading ASR + LLM + TTS
   pipeline. This recipe is voice-only.

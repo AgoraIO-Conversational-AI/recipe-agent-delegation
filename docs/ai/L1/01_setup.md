@@ -31,7 +31,7 @@ agora project doctor --deep
 
 - `NEXT_OPENAI_API_KEY`: OpenAI credential with GPT Live access (server only).
 
-Agent behavior defaults live in code. Run `pnpm install` in the demo directory to install the published `agora-agents` v2.8.1 SDK.
+Agent behavior defaults live in code. Run `pnpm install` in the demo directory to install the published `agora-agents` v3.0.0 SDK. It starts ephemeral v3 sessions on `https://agents.api.agora.io`.
 
 ## Primary Commands
 
@@ -107,4 +107,4 @@ When setup docs/config change:
 - [conversation_lifecycle.md](L2/conversation_lifecycle.md) — Full start/join/teardown sequence.
 - [transcript_pipeline.md](L2/transcript_pipeline.md) — RTM transcript/event pipeline internals.
 
-Optional server-only `AGENT_PRIOR_MESSAGES` supplies a JSON array of user/assistant text turns to `mllm.messages` (default `[]`). Keep `AGENT_INSTRUCTIONS` for the system prompt. See the README’s “Seed prior conversation” example. Invalid history returns 500 before agent startup.
+Optional server-only `AGENT_PRIOR_MESSAGES` supplies a JSON array of user/assistant text turns to `agent.messages` (default `[]`). Keep `AGENT_INSTRUCTIONS` for the system prompt. See the README’s “Seed prior conversation” example. Invalid history returns 500 before agent startup.

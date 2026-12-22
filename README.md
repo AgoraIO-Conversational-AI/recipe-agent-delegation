@@ -8,8 +8,8 @@ that **delegates** reasoning and tool use to a separate Responses model (`gpt-6-
 delegate drives a genuinely slow tool over **MCP** (Model Context Protocol), so the voice loop
 keeps listening and talking while the thinking happens off the critical path.
 
-Built with the official [`agora-agents`](https://www.npmjs.com/package/agora-agents) SDK and
-Next.js. Adapted from the
+Built with the official [`agora-agents`](https://www.npmjs.com/package/agora-agents) 3.0.0 SDK
+(v3 ephemeral sessions on `https://agents.api.agora.io`) and Next.js. Adapted from the
 [OpenAI GPT Live + Next.js sample](https://github.com/AgoraIO-Community/OpenAI-Agora-Voice-Agents-NextJS).
 
 ## Quick start
@@ -30,8 +30,9 @@ limitations — is in **[docs/ai/RECIPE.md](docs/ai/RECIPE.md)**.
 ## Layout
 
 ```
-app/            Next.js app + API routes (invite-agent wires delegation + MCP)
+app/            Next.js app + API routes (invite-agent starts an ephemeral v3 session)
 components/     browser conversation client (agora-rtc-react + agent toolkit)
+lib/rtc-agent.ts  GPT Live agent: delegation, Responses model, MCP server
 lib/trip.ts     front-model and backend-model prompts
 mcp-server/     the trip-planner MCP server: get_forecast + save_trip
 docs/ai/        the recipe walkthrough
@@ -41,5 +42,7 @@ docs/ai/        the recipe walkthrough
 
 - **GPT Live is a preview provider**; your Agora project needs the `live-models` preview
   feature enabled.
+- **v2 version**: the previous `agora-agents` 2.8.1 version of this recipe is frozen on the
+  [`v2`](https://github.com/AgoraIO-Conversational-AI/recipe-agent-delegation/tree/v2) branch.
 - **No avatar with GPT Live**: the `agora-agents` SDK does not allow an avatar with an MLLM;
   avatars require the cascading ASR + LLM + TTS pipeline. This recipe is voice-only.

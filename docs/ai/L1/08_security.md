@@ -26,7 +26,7 @@
 
 - Route handlers validate required fields and env availability.
 - Errors return structured JSON with bounded detail.
-- Stop route treats already-stopping/not-found agent as idempotent success.
+- Stop route treats an already-stopped session (404/409) as idempotent success; any server instance can stop a session by ID.
 
 ## Agent Behavior Safety
 

@@ -1,11 +1,6 @@
-import { AgoraClient, Agent, type AgentSession } from 'agora-agents';
 import { RtcTokenBuilder } from 'agora-token';
 import { NextRequest } from 'next/server';
-import { ADA_GREETING, ADA_INSTRUCTIONS } from '../lib/ada';
-import {
-  clearAgentSessions,
-  storeAgentSession,
-} from '../lib/agent-sessions';
+import { TRIP_BACKEND, TRIP_GREETING, TRIP_PROMPT } from '../lib/trip';
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) {
@@ -17,9 +12,68 @@ function getJson(response: Response) {
   return response.json() as Promise<Record<string, unknown>>;
 }
 
-process.env.NEXT_PUBLIC_AGORA_APP_ID = '00000000000000000000000000000000';
-process.env.NEXT_AGORA_APP_CERTIFICATE = '11111111111111111111111111111111';
+const APP_ID = '0123456789abcdef0123456789abcdef';
+process.env.NEXT_PUBLIC_AGORA_APP_ID = APP_ID;
+process.env.NEXT_AGORA_APP_CERTIFICATE = 'fedcba9876543210fedcba9876543210';
 process.env.NEXT_OPENAI_API_KEY = 'test-openai-api-key';
+delete process.env.NEXT_RESPONSES_MODEL;
+delete process.env.AGENT_INSTRUCTIONS;
+delete process.env.AGENT_BACKEND_INSTRUCTIONS;
+delete process.env.NEXT_AGENT_GREETING;
+// Check the SDK's default host, not one set in the shell.
+delete process.env.AGORA_AGENTS_V3_BASE_URL;
+
+const V3_HOST = 'https://agents.api.agora.io';
+const SESSIONS_PATH = `/v1/projects/${APP_ID}/sessions`;
+
+// Every check runs offline. Any request that escapes a mocked transport is
+// counted here and fails the run.
+let unexpectedNetworkCalls = 0;
+globalThis.fetch = (async (input: RequestInfo | URL) => {
+  unexpectedNetworkCalls++;
+  throw new Error(`Unexpected network call: ${String(input)}`);
+}) as typeof fetch;
+
+type CapturedRequest = {
+  method: string;
+  origin: string;
+  path: string;
+  authorization: string | null;
+  body: Record<string, unknown> | null;
+};
+
+// Intercepts the SDK transport so the real v3 request serialization is checked
+// offline. `respond` returns the mocked Agora response for each request.
+async function withV3Transport<T>(
+  respond: (request: CapturedRequest) => Response,
+  run: (requests: CapturedRequest[]) => Promise<T>,
+): Promise<T> {
+  const originalFetch = globalThis.fetch;
+  const requests: CapturedRequest[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url,
+    );
+    const request: CapturedRequest = {
+      method: init?.method ?? 'GET',
+      origin: url.origin,
+      path: decodeURIComponent(url.pathname),
+      authorization: new Headers(init?.headers).get('Authorization'),
+      body: init?.body ? JSON.parse(String(init.body)) : null,
+    };
+    requests.push(request);
+    return respond(request);
+  }) as typeof fetch;
+  try {
+    return await run(requests);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
 
 async function verifyGenerateAgoraTokenRoute() {
   const { GET: generateAgoraToken } =
@@ -316,118 +370,196 @@ async function verifyInviteAgentValidation() {
   );
 }
 
-async function verifyInviteAgentSuccess(priorMessages?: string) {
+async function verifyInviteAgentSuccess(
+  priorMessages?: string,
+  mcpEndpoint?: string,
+) {
   const originalPriorMessages = process.env.AGENT_PRIOR_MESSAGES;
+  const originalMcpEndpoint = process.env.NEXT_MCP_ENDPOINT;
   if (priorMessages === undefined) delete process.env.AGENT_PRIOR_MESSAGES;
   else process.env.AGENT_PRIOR_MESSAGES = priorMessages;
+  if (mcpEndpoint === undefined) delete process.env.NEXT_MCP_ENDPOINT;
+  else process.env.NEXT_MCP_ENDPOINT = mcpEndpoint;
   const { POST: inviteAgent } = await import('../app/api/invite-agent/route');
-  const originalCreateSession = Agent.prototype.createSession;
-  let capturedSessionConfig: {
-    channel?: string;
-    agentUid?: string;
-    remoteUids?: string[];
-  } | null = null;
-  let capturedMllm: unknown = null;
-  let capturedClient: unknown = null;
-
-  Agent.prototype.createSession = (function (this: Agent, sessionConfig: unknown) {
-    capturedSessionConfig = sessionConfig as {
-      channel?: string;
-      agentUid?: string;
-      remoteUids?: string[];
-    };
-    capturedMllm = this.mllm;
-    capturedClient = (this as unknown as { _client: unknown })._client;
-    return {
-      start: async () => 'mock-agent-id',
-      stop: async () => undefined,
-    };
-  }) as unknown as typeof Agent.prototype.createSession;
 
   try {
-    const request = new NextRequest('http://localhost:3000/api/invite-agent', {
-      body: JSON.stringify({
-        requester_id: 'user-4321',
-        channel_name: 'test-channel',
-      }),
-      method: 'POST',
-    });
-    const response = await inviteAgent(request);
-    const body = await getJson(response);
+    await withV3Transport(
+      () =>
+        Response.json(
+          { agent_session_id: 'mock-agent-id', status: 'running', create_ts: 1 },
+          { status: 201 },
+        ),
+      async (requests) => {
+        const response = await inviteAgent(
+          new NextRequest('http://localhost:3000/api/invite-agent', {
+            body: JSON.stringify({
+              requester_id: '4321',
+              channel_name: 'test-channel',
+            }),
+            method: 'POST',
+          }),
+        );
+        const body = await getJson(response);
 
-    assert(
-      response.status === 200,
-      'POST /api/invite-agent should return 200 on success',
-    );
-    assert(
-      body.agent_id === 'mock-agent-id',
-      'POST /api/invite-agent should return the started agent id',
-    );
-    assert(
-      body.state === 'RUNNING',
-      'POST /api/invite-agent should return RUNNING state',
-    );
-    assert(
-      capturedClient instanceof AgoraClient,
-      'POST /api/invite-agent should use the standard AgoraClient',
-    );
-    assert(
-      capturedSessionConfig !== null,
-      'POST /api/invite-agent should call createSession',
-    );
-    const sessionConfig = capturedSessionConfig as {
-      channel?: string;
-      agentUid?: string;
-      remoteUids?: string[];
-    };
+        assert(
+          response.status === 200,
+          'POST /api/invite-agent should return 200 on success',
+        );
+        assert(
+          body.agent_id === 'mock-agent-id',
+          'POST /api/invite-agent should return the started session id',
+        );
+        assert(
+          body.state === 'running',
+          'POST /api/invite-agent should return the v3 session status',
+        );
+        assert(
+          requests.length === 1,
+          'POST /api/invite-agent should make exactly one v3 request',
+        );
+        const [start] = requests;
+        assert(
+          start.method === 'POST' &&
+            start.origin === V3_HOST &&
+            start.path === `${SESSIONS_PATH}/ephemeral`,
+          'POST /api/invite-agent should start an ephemeral session on the global v3 host',
+        );
+        assert(
+          start.authorization?.startsWith('agora token=') === true,
+          'The v3 start request should use server-side Agora token auth',
+        );
 
-    assert(
-      sessionConfig.channel === 'test-channel',
-      'POST /api/invite-agent should pass the requested channel to createSession',
-    );
-    assert(
-      sessionConfig.agentUid === '123456',
-      'POST /api/invite-agent should use the shared default agent UID',
-    );
-    assert(
-      JSON.stringify(sessionConfig.remoteUids) ===
-        JSON.stringify(['user-4321']),
-      'POST /api/invite-agent should scope the session to the requesting user',
-    );
-    assert(
-      JSON.stringify(capturedMllm) ===
-        JSON.stringify({
-          vendor: 'openai_gpt_live',
-          api_key: 'test-openai-api-key',
-          url: 'wss://api.openai.com/v1/live/sessions',
-          params: {
-            model: 'gpt-live-1',
-            voice: 'cedar',
-            prompt: ADA_INSTRUCTIONS,
-          },
-          greeting_message: ADA_GREETING,
-          messages: priorMessages?.trim() ? JSON.parse(priorMessages) : [],
-          enable: true,
-        }),
-      'POST /api/invite-agent should configure only OpenAI GPT Live MLLM',
+        const payload = start.body as {
+          agent_id?: unknown;
+          agent: {
+            advanced_features?: unknown;
+            parameters?: unknown;
+            instructions: string;
+            greeting: { mode: string; text: string };
+            messages: unknown;
+            pipeline: {
+              mode: string;
+              asr?: unknown;
+              llm?: unknown;
+              tts?: unknown;
+              turn_detection?: unknown;
+              mllm: {
+                vendor: string;
+                model: string;
+                credential: { mode: string; fields: { api_key: string } };
+                mcp_servers?: unknown;
+                params: Record<string, unknown>;
+              };
+            };
+          };
+          transport: {
+            type: string;
+            channel: string;
+            uid: string;
+            subscribe_uids: string[];
+            audio_scenario: string;
+            token: string;
+          };
+          lifecycle: { idle_timeout_ms: number; max_duration_ms: number };
+        };
+        const { agent, transport, lifecycle } = payload;
+        const mllm = agent.pipeline.mllm;
+
+        assert(
+          !payload.agent_id && !agent.advanced_features && !agent.parameters,
+          'POST /api/invite-agent should send an inline v3 agent without v2 fields',
+        );
+        assert(
+          !agent.pipeline.asr &&
+            !agent.pipeline.llm &&
+            !agent.pipeline.tts &&
+            !agent.pipeline.turn_detection,
+          'GPT Live replaces STT, LLM and TTS and owns turn detection',
+        );
+
+        assert(
+          transport.type === 'rtc' &&
+            transport.channel === 'test-channel' &&
+            transport.uid === '123456' &&
+            JSON.stringify(transport.subscribe_uids) === '["4321"]' &&
+            transport.audio_scenario === 'chorus' &&
+            typeof transport.token === 'string' &&
+            transport.token.length > 0,
+          'POST /api/invite-agent should scope the RTC transport to the requesting user',
+        );
+        assert(
+          lifecycle.idle_timeout_ms === 30000 &&
+            lifecycle.max_duration_ms === 3600000,
+          'POST /api/invite-agent should set the session lifecycle',
+        );
+        assert(
+          agent.instructions === TRIP_PROMPT &&
+            agent.greeting.mode === 'text' &&
+            agent.greeting.text === TRIP_GREETING,
+          'POST /api/invite-agent should send the trip prompt and greeting',
+        );
+        assert(
+          JSON.stringify(agent.messages) ===
+            JSON.stringify(
+              priorMessages?.trim() ? JSON.parse(priorMessages) : [],
+            ),
+          'POST /api/invite-agent should pass prior messages through',
+        );
+        assert(
+          agent.pipeline.mode === 'realtime' &&
+            mllm.vendor === 'openai_gpt_live' &&
+            mllm.model === 'gpt-live-1' &&
+            mllm.credential.mode === 'byok' &&
+            mllm.credential.fields.api_key === 'test-openai-api-key',
+          'POST /api/invite-agent should configure OpenAI GPT Live with BYOK',
+        );
+        assert(
+          JSON.stringify(mllm.params) ===
+            JSON.stringify({
+              responses_params: { instructions: TRIP_BACKEND },
+              voice: 'cedar',
+              output_buffer_ms: -1,
+              tool_enabled: Boolean(mcpEndpoint),
+              delegation: 'responses',
+              responses_model: 'gpt-6-astra',
+            }),
+          'POST /api/invite-agent should delegate reasoning to the Responses model',
+        );
+        assert(
+          JSON.stringify(mllm.mcp_servers) ===
+            JSON.stringify(
+              mcpEndpoint
+                ? [
+                    {
+                      name: 'tripPlanner',
+                      endpoint: mcpEndpoint,
+                      transport: 'streamable_http',
+                      timeout_ms: 30000,
+                    },
+                  ]
+                : undefined,
+            ),
+          'POST /api/invite-agent should attach the trip-planner MCP server only when configured',
+        );
+      },
     );
   } finally {
     if (originalPriorMessages === undefined) delete process.env.AGENT_PRIOR_MESSAGES;
     else process.env.AGENT_PRIOR_MESSAGES = originalPriorMessages;
-    Agent.prototype.createSession = originalCreateSession;
-    clearAgentSessions();
+    if (originalMcpEndpoint === undefined) delete process.env.NEXT_MCP_ENDPOINT;
+    else process.env.NEXT_MCP_ENDPOINT = originalMcpEndpoint;
   }
 }
 
 async function verifyInvalidPriorMessages() {
   const { POST: inviteAgent } = await import('../app/api/invite-agent/route');
   const original = process.env.AGENT_PRIOR_MESSAGES;
-  const originalCreateSession = Agent.prototype.createSession;
-  let sessionCreated = false;
-  Agent.prototype.createSession = (() => {
-    sessionCreated = true;
-    throw new Error('Must not create a session for invalid history');
-  }) as typeof Agent.prototype.createSession;
+  const originalFetch = globalThis.fetch;
+  let requests = 0;
+  globalThis.fetch = (async () => {
+    requests++;
+    return Response.json({});
+  }) as typeof fetch;
   try {
     for (const invalid of ['{bad', '{}', 'null', '[null]', '[1]',
       '[{"role":"user","content":42}]', '[{"role":"system","content":"instructions"}]']) {
@@ -441,12 +573,68 @@ async function verifyInvalidPriorMessages() {
       assert(body.error === 'AGENT_PRIOR_MESSAGES must be a JSON array of user/assistant messages with string content',
         'Invalid history should explain the expected format without echoing content');
     }
-    assert(!sessionCreated, 'Invalid history must not create a session');
+    assert(requests === 0, 'Invalid history must not start a session');
   } finally {
-    Agent.prototype.createSession = originalCreateSession;
+    globalThis.fetch = originalFetch;
     if (original === undefined) delete process.env.AGENT_PRIOR_MESSAGES;
     else process.env.AGENT_PRIOR_MESSAGES = original;
   }
+}
+
+async function verifyRtcLimits() {
+  const { POST: inviteAgent } = await import('../app/api/invite-agent/route');
+  const { GET: generateAgoraToken } =
+    await import('../app/api/generate-agora-token/route');
+  const maxChannel = 'é'.repeat(32); // 64 UTF-8 bytes
+  const invite = (channel_name: string, requester_id: string | number) =>
+    inviteAgent(
+      new NextRequest('http://localhost:3000/api/invite-agent', {
+        body: JSON.stringify({ channel_name, requester_id }),
+        method: 'POST',
+      }),
+    );
+  const token = (channel: string, uid: string) =>
+    generateAgoraToken(
+      new NextRequest(
+        `http://localhost:3000/api/generate-agora-token?${new URLSearchParams({ channel, uid })}`,
+      ),
+    );
+
+  await withV3Transport(
+    () =>
+      Response.json(
+        { agent_session_id: 'mock-agent-id', status: 'starting', create_ts: 1 },
+        { status: 201 },
+      ),
+    async (requests) => {
+      for (const [name, response, message] of [
+        ['invite channel', await invite(`${maxChannel}x`, '4321'), '64 bytes'],
+        ['invite uid', await invite('test-channel', '2147483648'), '2147483647'],
+        ['invite numeric uid', await invite('test-channel', 2147483648), '2147483647'],
+        // The SDK rejects this one: the agent joins with an integer UID.
+        ['invite uid type', await invite('test-channel', 'user-a'), 'UID type'],
+        ['token channel', await token(`${maxChannel}x`, '4321'), '64 bytes'],
+        ['token uid', await token('test-channel', '2147483648'), '2147483647'],
+      ] as const) {
+        const body = await getJson(response);
+        assert(
+          response.status === 400 && String(body.error).includes(message),
+          `${name} over the limit should return 400 with the reason: ${JSON.stringify(body)}`,
+        );
+      }
+      assert(requests.length === 0, 'Invalid RTC input must not reach the API');
+      assert(
+        (await token(maxChannel, '2147483647')).status === 200,
+        'Accept a token at both limits',
+      );
+      const accepted = await invite(maxChannel, '2147483647');
+      const startRequests: number = requests.length;
+      assert(
+        accepted.status === 200 && startRequests === 1,
+        'Accept an invite at both limits',
+      );
+    },
+  );
 }
 
 async function verifyStopConversationValidation() {
@@ -472,55 +660,101 @@ async function verifyStopConversationValidation() {
   );
 }
 
+function stopRequest(agentId: string) {
+  return new NextRequest('http://localhost:3000/api/stop-conversation', {
+    body: JSON.stringify({ agent_id: agentId }),
+    method: 'POST',
+  });
+}
+
 async function verifyStopConversationSuccess() {
   const { POST: stopConversation } =
     await import('../app/api/stop-conversation/route');
-  let stopCalls = 0;
-  storeAgentSession('mock-agent-id', {
-    stop: async () => {
-      stopCalls += 1;
-    },
-  } as AgentSession);
 
-  try {
-    const request = new NextRequest(
-      'http://localhost:3000/api/stop-conversation',
-      {
-        body: JSON.stringify({ agent_id: 'mock-agent-id' }),
-        method: 'POST',
+  await withV3Transport(
+    () =>
+      Response.json({
+        agent_session_id: 'mock-agent-id',
+        status: 'stopping',
+        create_ts: 1,
+        stop_ts: null,
+        failure: null,
+      }),
+    async (requests) => {
+      const response = await stopConversation(stopRequest('mock-agent-id'));
+      const body = await getJson(response);
+      assert(
+        response.status === 200 &&
+          body.success === true &&
+          body.state === undefined,
+        'POST /api/stop-conversation should return success',
+      );
+      assert(
+        requests.length === 1 &&
+          requests[0].method === 'POST' &&
+          requests[0].origin === V3_HOST &&
+          requests[0].path === `${SESSIONS_PATH}/mock-agent-id:stop` &&
+          requests[0].authorization?.startsWith('agora token=') === true,
+        'POST /api/stop-conversation should statelessly stop the requested v3 session id',
+      );
+    },
+  );
+}
+
+async function verifyStopConversationAlreadyStopped() {
+  const { POST: stopConversation } =
+    await import('../app/api/stop-conversation/route');
+
+  for (const [status, reason] of [
+    [404, 'TaskNotFound'],
+    [409, 'TaskNotRunning'],
+    [409, 'TaskConflict'],
+  ] as const) {
+    await withV3Transport(
+      () => Response.json({ reason, detail: 'session not running' }, { status }),
+      async (requests) => {
+        const response = await stopConversation(stopRequest('mock-agent-id'));
+        const body = await getJson(response);
+        assert(
+          requests.length === 1 &&
+            response.status === 200 &&
+            body.success === true &&
+            body.state === 'already-stopping',
+          `POST /api/stop-conversation should treat ${status} ${reason} as already stopped`,
+        );
       },
     );
-    const response = await stopConversation(request);
-    const body = await getJson(response);
+  }
+}
 
-    assert(
-      response.status === 200,
-      'POST /api/stop-conversation should return 200 on success',
-    );
-    assert(
-      body.success === true,
-      'POST /api/stop-conversation should return success',
-    );
-    assert(
-      stopCalls === 1,
-      'POST /api/stop-conversation should stop the retained session',
-    );
-
-    const repeatedResponse = await stopConversation(
-      new NextRequest('http://localhost:3000/api/stop-conversation', {
-        body: JSON.stringify({ agent_id: 'mock-agent-id' }),
-        method: 'POST',
-      }),
-    );
-    const repeatedBody = await getJson(repeatedResponse);
-    assert(
-      repeatedResponse.status === 200 &&
-        repeatedBody.success === true &&
-        repeatedBody.state === 'not-found',
-      'POST /api/stop-conversation should treat a repeated or unknown stop as idempotent',
-    );
+async function verifyStopConversationFailure() {
+  const { POST: stopConversation } =
+    await import('../app/api/stop-conversation/route');
+  const originalConsoleError = console.error;
+  console.error = () => {};
+  try {
+    for (const [status, reason] of [
+      [500, 'InternalError'],
+      [404, 'ProjectNotFound'],
+      [409, 'IdempotencyKeyConflict'],
+    ] as const) {
+      await withV3Transport(
+        () => Response.json({ reason, detail: 'stop failed' }, { status }),
+        async () => {
+          const response = await stopConversation(stopRequest('mock-agent-id'));
+          const body = await getJson(response);
+          assert(
+            response.status === 500 &&
+              typeof body.error === 'string' &&
+              body.error.length > 0 &&
+              body.success === undefined,
+            `POST /api/stop-conversation should report a ${status} ${reason} stop failure`,
+          );
+        },
+      );
+    }
   } finally {
-    clearAgentSessions();
+    console.error = originalConsoleError;
   }
 }
 
@@ -539,9 +773,18 @@ async function main() {
     { role: 'assistant', content: 'How many days will you be staying?' },
     { role: 'user', content: 'Three days.' },
   ]));
+  await verifyInviteAgentSuccess(undefined, 'https://mcp.example.test/mcp');
   await verifyInvalidPriorMessages();
+  await verifyRtcLimits();
   await verifyStopConversationValidation();
   await verifyStopConversationSuccess();
+  await verifyStopConversationAlreadyStopped();
+  await verifyStopConversationFailure();
+
+  assert(
+    unexpectedNetworkCalls === 0,
+    `API contract checks must make no network calls (saw ${unexpectedNetworkCalls})`,
+  );
 
   console.log('API contract checks passed');
 }
